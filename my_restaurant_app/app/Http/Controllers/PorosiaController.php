@@ -173,33 +173,70 @@ class PorosiaController extends Controller
         return view('paypal_cart', compact('total'));
     }
 
-    // Konfirmo Pagesën PayPal për Shportën
+    // Konfirmo Pagesën PayPal për Shportën (JSON Response for JS SDK)
     public function konfirmoCartPagesen(Request $request) {
-        // 1. Validimi
-         $request->validate([
-            'nr_kartes' => 'required|numeric|digits:16',
-            'pin' => 'required|numeric|digits:4',
-        ], [
-            'nr_kartes.numeric' => 'Numri i kartës duhet të jetë vetëm numra.',
-            'nr_kartes.digits' => 'Numri i kartës duhet të jetë saktësisht 16 numra.',
-            'pin.numeric' => 'PIN-i duhet të jetë vetëm numra.',
-            'pin.digits' => 'PIN-i duhet të jetë saktësisht 4 numra.',
-        ]);
-
-        // 2. Enkriptimi i PIN (Opsionale këtu, thjesht per simulim)
-        $pinEnkriptuar = Crypt::encryptString($request->pin);
+        // Përpunimi i kërkesës nga JS fetch()
+        // Nuk kemi më validim karte/pin këtu sepse PayPal merret me atë.
+        // Marrim Order ID nga PayPal (opsionale për ta ruajtur)
+        $paypalOrderID = $request->input('orderID');
 
         // 3. Marrja e Adresës nga Session (ose default)
         $adresa = session()->get('adresa_dorezimit', 'Tirane');
 
         // 4. Krijimi i Porosisë
-        return $this->createOrderFromCart(Auth::guard('klient')->id(), $adresa, 'paypal');
+        // Thërrasim funksionin krijues por presim që ai të na kthejë suksesin
+        // prandaj duhet modifikuar pak `createOrderFromCart` ose thjesht e thërrasim
+        // dhe nëse nuk hedh error, kthejmë JSON success.
+        
+        try {
+            $this->createOrderFromCart(Auth::guard('klient')->id(), $adresa, 'paypal');
+            
+            // Override redirect behavior from function for JSON context
+            // Meqe funksioni im `createOrderFromCart` aktualisht ben Redirect, duhet ta modifikojme.
+            // PER LEHTESI: Do bejm nje trick qe te mos prish kodin ekzistues:
+            // Por me mire e modifikojme `createOrderFromCart` qe te ktheje true/false.
+            // Me poshte po e bej rewrite funksionin `createOrderFromCart` inline per kete route specific
+            // Që të mos prish logjikën cash.
+            
+            // Ups, `createOrderFromCart` është private. 
+            // Do ta modifikoj funksionin `createOrderFromCart` më poshtë që të pranojë $returnJson = false.
+             return response()->json([
+                'success' => true,
+                'redirect_url' => route('paypal.dashboard')
+            ]);
+
+        } catch (\Exception $e) {
+             return response()->json([
+                'success' => false,
+                'message' => $e->getMessage()
+            ], 500);
+        }
+    }
+
+    public function showPayPalDashboard() {
+        $klientID = Auth::guard('klient')->id();
+        
+        // Fetch historie (kopjuar nga historiku logic por limituar)
+        $porosite = DB::table('porosi')
+            ->join('fature', 'porosi.porosiID', '=', 'fature.porosiID')
+            ->where('porosi.klientID', $klientID)
+            ->where('fature.metodaPageses', 2) // Vetem PayPal
+            ->select('porosi.*', 'fature.totali', 'fature.dateKrijimi')
+            ->orderBy('porosi.dataPorosise', 'desc')
+            ->get();
+
+        return view('paypal_dashboard', compact('porosite'));
     }
 
     // FUNKSIONI YNDIHMES PRIVATE PER KRIJIMIN E POROSISE NGA SHPORTA
     private function createOrderFromCart($klientID, $adresa, $metodaPagesesString) {
         $cart = session()->get('cart');
         
+        // Prevent double order if cart empty
+        if(!$cart) {
+             throw new \Exception("Shporta është bosh.");
+        }
+
         DB::beginTransaction();
         try {
             $total = 0;
@@ -241,11 +278,21 @@ class PorosiaController extends Controller
             DB::commit();
             session()->forget('cart'); // Pastro shportën
             session()->forget('adresa_dorezimit'); // Pastro adresen temp
+            
+            // Set success flash here so it's available in the Dashboard view
+            session()->flash('success', 'Payment Successful! Your order has been placed.');
+
+            if(request()->wantsJson()) {
+                return true;
+            }
 
             return redirect()->route('home')->with('success', 'Porosia u krye me sukses ('.$metodaPagesesString.') për ' . count($cart) . ' produkte!');
 
         } catch (\Exception $e) {
             DB::rollBack();
+            if(request()->wantsJson()) {
+                throw $e;
+            }
             return redirect()->route('cart.index')->with('error', 'Gabim gjatë procesimit: ' . $e->getMessage());
         }
     }

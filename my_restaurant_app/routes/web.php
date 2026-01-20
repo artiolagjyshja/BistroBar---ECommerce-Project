@@ -212,3 +212,4 @@ Route::post('/porosit-cart', [PorosiaController::class, 'processCartOrder'])->na
 // PayPal Cart Routes
 Route::get('/cart/paypal', [PorosiaController::class, 'showCartPayPal'])->name('porosit.cart.paypal_view');
 Route::post('/cart/paypal/confirm', [PorosiaController::class, 'konfirmoCartPagesen'])->name('porosit.cart.konfirmo');
+Route::get('/paypal/dashboard', [PorosiaController::class, 'showPayPalDashboard'])->name('paypal.dashboard');
